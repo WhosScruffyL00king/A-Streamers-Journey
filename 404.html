@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Streamer Journey — ReachConf Edition (v4.5.0)</title>
+  <meta name="description" content="Budgeting roguelite for streamers • 30 levels • Invest & Borrow • Budget checks"/>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .btn { padding: 0.5rem 0.75rem; border-radius: 0.75rem; border-width: 1px; }
+    .card { padding: 1rem; border-radius: 1rem; background-color: rgb(2 6 23); border: 1px solid rgb(30 41 59); }
+    .pill { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.5rem; border-radius: 9999px; background-color: rgb(15 23 42); border: 1px solid rgb(51 65 85); font-size: 0.75rem; }
+    .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 40; }
+    .locked { opacity: 0.5; filter: grayscale(0.6); }
+    .lockBadge { font-size: 0.65rem; border: 1px dashed rgba(148,163,184,0.35); padding: 2px 6px; border-radius: 9999px; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100">
+  <div id="root">Loading…</div>
+
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // ---------------- Constants ----------------
+    const MAX_LEVEL = 30;
+    const BOSS_LEVELS = new Set([6,12,18,24,30]);
+    const BUDGET_CHECKS = new Set([4,7,10,13,16,19,22,25,28]); // pacing checks
+    const MAX_EVENTS = 4; // per run
+
+    // Rewards (current easier track)
+    const REWARD_BASE = { Easy: 5, Medium: 7, Hard: 10 };
+    const BOSS_REWARD = 20;
+
+    // Crits by difficulty (easier values)
+    const CRITS = { Easy: 3, Medium: 8, Hard: 12, Boss: 15 };
+
+    // Door names
+    const NAMES = {
+      Easy: ["Mic Crackle","Webcam Focus Hunt","Bad Lighting","Slight Lag Spike","Overlay Misalignment","Audio Desync (Tiny)","Controller Drift","Update Prompt Mid-Stream","Background App Hog","Cat on Keyboard","Doorbell Delivery","Low Disk Warning","Scene Mix-Up","Notification Spam","Chat Emote Flood","Late Start Jitters","Hydration Break Overrun","Layout Crop Oops","Thumbnail Gone Wrong","Minor ISP Hiccup"],
+      Medium: ["Troll Brigade","Mod Shortage","Algorithm Cooldown","Platform Layout Overhaul","Negative Thread Spiral","Overlapping Events","Sponsor Deadline Crunch","Game Patch Nerf","Bandwidth Stretch","Bot Follow Surge","Stream Key Scare","Monetization Review","VOD Corruption","Co-op Partner Cancels","Plugin Crash Loop","Two-Factor Lockout","Merch Delay","Chat Culture Clash","Power Blink","DMCA Warning"],
+      Hard: ["DMCA Strike","Shadowban","Global Service Outage","Mass-Report Brigade","Hate Raid","Platform Policy Overhaul","Recommendation Collapse","Account Warning Stack","Brand-Safety Flag","Botnet Flood","Payment Processor Freeze","Viral Drama Spiral","Competing Partner Feature Drop","Copyright Strike Stack","Stream PC Overheat","Webcam Driver Failure","Save Corruption Live","Sponsor Pullout","Adpocalypse Wave","Discovery Blackout"],
+      Bosses: ["The Algorithm","The Shadowban","Content ID Sentinel","Brand-Safety Gate","Adpocalypse","DMCA Titan","Outage Cascade","Recommendation Vacuum","Policy Overhaul","Monetization Lock","Discovery Blackout","Mass-Report Engine","Botnet Director","Engagement Cliff","Strike Stack","Terms-of-Service Judge","The Gatekeeper","The Cooldown","Platform Migration","The Demonetizer"]
+    };
+
+    // Seeded RNG
+    function mulberry32(a){ return function(){ let t = a += 0x6D2B79F5; t = Math.imul(t ^ (t>>>15), t | 1); t ^= t + Math.imul(t ^ (t>>>7), t | 61); return ((t ^ (t>>>14)) >>> 0) / 4294967296; } }
+    function hashStringToInt(s){ let h = 2166136261 >>> 0; for (let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619);} return h>>>0; }
+
+    // ---------------- Shop (unique gear; wealth unlocks by current credits) ----------------
+    const SHOP_BASE = {
+      gearAtk: [
+        { id: "webcam", label: "Webcam", cost: 4, atk: 1 },
+        { id: "chair", label: "Gaming Chair", cost: 8, atk: 2 },
+        { id: "mic", label: "Pro Mic", cost: 12, atk: 3 },
+        { id: "pc", label: "Streaming PC", cost: 16, atk: 4 },
+      ],
+      gearDef: [
+        { id: "breaks", label: "Basic Breaks", cost: 4, def: 1 },
+        { id: "schedule", label: "Healthy Schedule", cost: 8, def: 2 },
+        { id: "gym", label: "Gym Routine", cost: 12, def: 3 },
+        { id: "coach", label: "Therapist/Coach", cost: 16, def: 4 },
+      ],
+      gearAtkWealth: [
+        { min:50,  id:"capcard", label:"Capture Card Pro", cost:18, atk:2 },
+        { min:100, id:"editor",  label:"Editor on Retainer", cost:26, atk:3 },
+        { min:200, id:"lights",  label:"Studio Lights", cost:34, atk:3 },
+        { min:350, id:"dualpc",  label:"Dual-PC Setup", cost:46, atk:4 },
+        { min:500, id:"prodteam",label:"Production Team", cost:60, atk:4 },
+        { min:700, id:"agency",  label:"Agency Deal", cost:78, atk:4 },
+        { min:900, id:"lease",   label:"Studio Lease", cost:96, atk:4 },
+      ],
+      gearDefWealth: [
+        { min:50,  id:"mods",    label:"Mods Team", cost:18, def:2 },
+        { min:100, id:"guides",  label:"Guidelines Training", cost:26, def:3 },
+        { min:200, id:"sec",     label:"Security Suite", cost:34, def:3 },
+        { min:350, id:"bots",    label:"Pro Mod Bots", cost:46, def:4 },
+        { min:500, id:"cmgrs",   label:"Community Managers", cost:60, def:4 },
+        { min:700, id:"legal",   label:"Legal Counsel", cost:78, def:4 },
+        { min:900, id:"ops",     label:"Ops Director", cost:96, def:4 },
+      ],
+      gearHP: [
+        { id:"reading", label:"Daily Reading", cost:9, hp:1 },
+        { id:"prayer", label:"Prayer & Reflection", cost:13, hp:2 },
+        { id:"group", label:"Community Group", cost:17, hp:3 },
+        { id:"rest", label:"Day of Rest", cost:25, hp:4 },
+      ],
+      gearHPWealth: [
+        { min:70,  id:"mission", label:"Mission Support", cost:15, hp:2 },
+        { min:140, id:"retreat", label:"Retreat Weekend", cost:28, hp:2 },
+        { min:300, id:"memory",  label:"Scripture Memory Plan", cost:40, hp:3 },
+        { min:600, id:"sabbath", label:"Extended Sabbath", cost:60, hp:4 },
+        { min:800, id:"season",  label:"Spiritual Retreat Season", cost:80, hp:4 },
+        { min:1000,id:"partner", label:"Ministry Partnership", cost:100, hp:5 },
+      ],
+      consumables: [
+        { id: "potion", label: "Energy Drink", cost: 4, desc: "+3 HP" },
+        { id: "shield", label: "Viral Clip (Shield)", cost: 10, desc: "Negate 1 attack" },
+        { id: "fireball", label: "Paid Promotion", cost: 14, desc: "+5 damage this turn" },
+        { id: "sleep", label: "Networking Collab (Sleep)", cost: 16, desc: "Sleep; 50% wake each turn" },
+      ],
+    };
+
+    // Budget multipliers (easier)
+    const BUDGET_M = {4:0.40,7:0.50,10:0.60,13:0.70,16:0.75,19:0.80,22:0.80,25:0.85,28:0.90};
+
+    // Enemy curves (easier): -1 base ATK/HP; slower HP/ATK scaling
+    function computeDoorStats(level, difficulty) {
+      const base0 = { Easy: { hp: 6, atk: 1 }, Medium: { hp: 9, atk: 2 }, Hard: { hp: 12, atk: 3 } }[difficulty];
+      const hp = base0.hp + Math.round((level-1) * 1.1);
+      const atk = base0.atk + Math.floor((level-1) / 4);
+      const crit = CRITS[difficulty];
+      const reward = REWARD_BASE[difficulty];
+      const pool = NAMES[difficulty];
+      const name = pool[(level-1) % pool.length];
+      return { name, hp, atk, crit, reward, difficulty };
+    }
+    function computeBossStats(level) {
+      const hp = Math.round(20 + 1.2 * level);
+      const atk = 7 + Math.floor(level / 7);
+      const crit = CRITS.Boss;
+      const reward = BOSS_REWARD;
+      const name = NAMES.Bosses[(Math.floor(level/6)-1) % NAMES.Bosses.length];
+      return { name, hp, atk, crit, boss: true, reward };
+    }
+
+    const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+
+    function App() {
+      // Core state
+      const [level, setLevel] = useState(1);
+      const [hp, setHp] = useState(10);
+      const [maxHp, setMaxHp] = useState(10);
+      const [credits, setCredits] = useState(20);
+      const [owned, setOwned] = useState({}); // id -> true (unique gear)
+      const [inv, setInv] = useState({ potion: 0, shield: 0, fireball: 0, sleep: 0 });
+      const [status, setStatus] = useState("shopping"); // shopping | fighting | congrats | result | finalwin
+      const [enemy, setEnemy] = useState(null);
+      const [enemyHP, setEnemyHP] = useState(0);
+      const [sleeping, setSleeping] = useState(false);
+      const [turn, setTurn] = useState(1);
+      const [score, setScore] = useState(0);
+      const [tookDamageThisDoor, setTookDamageThisDoor] = useState(false);
+      const [last3Rewards, setLast3Rewards] = useState([]); // for budget math
+
+      // Invest & Borrow
+      const [invested, setInvested] = useState(0);
+      const [borrowed, setBorrowed] = useState(0);
+
+      // Random events gating
+      const [eventsSeen, setEventsSeen] = useState(0);
+      const [eventModal, setEventModal] = useState(null);
+      const [completedDoors, setCompletedDoors] = useState(0); // must be >=1 before events can fire
+      const EVENT_CHANCE = 0.12;
+
+      // Bill popup
+      const [billModal, setBillModal] = useState(null);
+
+      // Gear unlock gating
+      const [firstBossCleared, setFirstBossCleared] = useState(false);
+
+      // Temp buffs
+      const [atkBoostRounds, setAtkBoostRounds] = useState(0);
+      const [atkBoostAmount, setAtkBoostAmount] = useState(0);
+      const [defDoorDelta, setDefDoorDelta] = useState(0); // reset per door
+      const [nextBudgetAdjPct, setNextBudgetAdjPct] = useState(0); // e.g., -0.3
+      const [shopCostMods, setShopCostMods] = useState({ promoDelta: 0, shieldDelta: 0 });
+
+      // Derived stats
+      const atkBonus = useMemo(()=>{
+        let a = 0;
+        const all = [...SHOP_BASE.gearAtk, ...SHOP_BASE.gearAtkWealth];
+        for (const it of all) if (owned[it.id]) a += it.atk || 0;
+        return a;
+      }, [owned]);
+      const defBonus = useMemo(()=>{
+        let d = 0;
+        const all = [...SHOP_BASE.gearDef, ...SHOP_BASE.gearDefWealth];
+        for (const it of all) if (owned[it.id]) d += it.def || 0;
+        return d + defDoorDelta;
+      }, [owned, defDoorDelta]);
+      const hpBonus = useMemo(()=>{
+        let h = 0;
+        const all = [...SHOP_BASE.gearHP, ...SHOP_BASE.gearHPWealth];
+        for (const it of all) if (owned[it.id]) h += it.hp || 0;
+        return h;
+      }, [owned]);
+      useEffect(()=>{
+        setMaxHp(mPrev => {
+          const m = 10 + hpBonus;
+          setHp(h => clamp(h, 0, m));
+          return m;
+        });
+      }, [hpBonus]);
+
+      const totalATK = 1 + atkBonus + (atkBoostRounds>0 ? atkBoostAmount : 0);
+      const totalDEF = defBonus;
+
+      // Action log (latest at top)
+      const [log, setLog] = useState([]);
+      const logRef = useRef(null);
+      const appendLogTop = (msg) => setLog(prev => [msg, ...prev]);
+      useEffect(()=>{ if (logRef.current) logRef.current.scrollTop = 0; }, [log]);
+
+      // --------- Shop entry effects: investment -> bill popup -> (maybe) random event ---------
+      useEffect(()=>{
+        if (status !== "shopping") return;
+
+        // 1) Apply investment first so bills see the interest
+        let creditAfterInvest = credits;
+        if (invested > 0) {
+          const payout = invested + Math.floor(invested * 0.25);
+          creditAfterInvest += payout;
+          setCredits(c => c + payout);
+          appendLogTop(`Investment payout: +${payout} credits.`);
+          setInvested(0);
+        }
+
+        // 2) Bills become a forced modal if this is a budget checkpoint
+        if (BUDGET_CHECKS.has(level) && !billModal) {
+          if (creditAfterInvest < 0) {
+            setBillModal({ due: 0, available: creditAfterInvest, cannotPay: true, reason: "Negative balance on arrival." });
+            return;
+          }
+          const R = (last3Rewards.reduce((a,b)=>a+b,0) || 0);
+          let m = BUDGET_M[level] || 1.0;
+          if (nextBudgetAdjPct !== 0) {
+            m = Math.max(0, m * (1 + nextBudgetAdjPct));
+            setNextBudgetAdjPct(0);
+          }
+          const due = Math.ceil(m * R);
+          const availableForBills = creditAfterInvest - borrowed; // debt excluded
+          if (availableForBills < due) {
+            setBillModal({ due, available: availableForBills, cannotPay: true, reason: "Insufficient funds to cover bills." });
+            return;
+          } else {
+            setBillModal({ due, available: availableForBills, cannotPay: false });
+            return; // wait for user to click "Pay Bills"
+          }
+        }
+
+        // 3) Optional random event (but NOT before first clear)
+        if (!BOSS_LEVELS.has(level) && eventsSeen < MAX_EVENTS && completedDoors >= 1 && !eventModal && !billModal) {
+          if (Math.random() < EVENT_CHANCE) {
+            const ev = pickRandomEvent();
+            setEventModal(ev);
+            setEventsSeen(n => n + 1);
+          }
+        }
+      }, [status, level]);
+
+      // --------- Random events ---------
+      function pickRandomEvent(){
+        const options = [
+          { title:"New Game Drop", body:"Pay 6 to gain +2 ATK for your next 2 turns.", accept:()=>{
+              if (credits < 6) return appendLogTop("Could not buy New Game Drop.");
+              setCredits(c=>c-6); setAtkBoostAmount(2); setAtkBoostRounds(r=>r+2);
+              appendLogTop("Event: New Game Drop (+2 ATK for 2 turns).");
+            }},
+          { title:"Indies Showcase", body:"Pay 4 to gain +1 ATK for your next 3 turns.", accept:()=>{
+              if (credits < 4) return appendLogTop("Could not buy Indies Showcase.");
+              setCredits(c=>c-4); setAtkBoostAmount(a=>Math.max(a,1)); setAtkBoostRounds(r=>r+3);
+              appendLogTop("Event: Indies Showcase (+1 ATK for 3 turns).");
+            }},
+          { title:"Hardware Sponsor Trial", body:"Free: gain 1 Viral Clip, but −1 DEF this door.", accept:()=>{
+              setInv(i=>({...i, shield:i.shield+1})); setDefDoorDelta(d=>d-1);
+              appendLogTop("Event: Hardware Sponsor Trial (+1 Shield, −1 DEF this door).");
+            }},
+          { title:"Missionary Sponsorship", body:"Pay 8 to gain +1 Max HP permanently.", accept:()=>{
+              if (credits < 8) return appendLogTop("Could not sponsor (not enough credits).");
+              setCredits(c=>c-8);
+              const id = "mission_perm_"+Math.random().toString(36).slice(2,6);
+              setOwned(o=>({...o, [id]:true}));
+              setMaxHp(m=>{const newM=m+1; setHp(h=>Math.min(h+1,newM)); return newM;});
+              appendLogTop("Event: Missionary Sponsorship (+1 Max HP).");
+            }},
+          { title:"Charity Stream", body:"Pay 6 to gain +1 Sleep scroll.", accept:()=>{
+              if (credits < 6) return appendLogTop("Could not fund Charity Stream.");
+              setCredits(c=>c-6); setInv(i=>({...i, sleep:i.sleep+1}));
+              appendLogTop("Event: Charity Stream (+1 Sleep scroll).");
+            }},
+          { title:"Editing Bootcamp", body:"Pay 7 to reduce Promo scroll cost by 4 next shop.", accept:()=>{
+              if (credits < 7) return appendLogTop("Could not buy Editing Bootcamp.");
+              setCredits(c=>c-7); setShopCostMods(m=>({...m, promoDelta: (m.promoDelta||0) - 4 }));
+              appendLogTop("Event: Editing Bootcamp (Promo -4 next shop).");
+            }},
+          { title:"Beans & Rice Budget", body:"Free: Next budget bill −30%, but −2 Max HP now.", accept:()=>{
+              setNextBudgetAdjPct(p=>p - 0.3);
+              setMaxHp(m=>{ const newM = Math.max(1, m-2); setHp(h=>Math.min(h, newM)); return newM; });
+              appendLogTop("Event: Beans & Rice (next bills -30%, −2 Max HP now).");
+            }},
+          { title:"Mentor Session", body:"Pay 5 to gain +1 DEF for next door.", accept:()=>{
+              if (credits < 5) return appendLogTop("Could not buy Mentor Session.");
+              setCredits(c=>c-5); setDefDoorDelta(d=>d+1);
+              appendLogTop("Event: Mentor Session (+1 DEF this door).");
+            }},
+          { title:"Toxic Thread", body:"Free: +6 credits now, but −1 DEF this door.", accept:()=>{
+              setCredits(c=>c+6); setDefDoorDelta(d=>d-1);
+              appendLogTop("Event: Toxic Thread (+6 credits, −1 DEF this door).");
+            }},
+          { title:"TikTok Cross-post", body:"Pay 5 to gain +1 Promo scroll.", accept:()=>{
+              if (credits < 5) return appendLogTop("Could not buy Cross-post.");
+              setCredits(c=>c-5); setInv(i=>({...i, fireball:i.fireball+1}));
+              appendLogTop("Event: TikTok Cross-post (+1 Promo).");
+            }},
+          { title:"Platform Beta Key", body:"Free: Bonus protection next door.", accept:()=>{
+              setInv(i=>({...i, shield:i.shield+1}));
+              appendLogTop("Event: Platform Beta Key (+1 Shield).");
+            }},
+          { title:"Gift Sub Train", body:"Free: +6 credits now, but next budget multiplier +10%.", accept:()=>{
+              setCredits(c=>c+6); setNextBudgetAdjPct(p=>p + 0.1);
+              appendLogTop("Event: Gift Sub Train (+6 credits; next bills +10%).");
+            }},
+          { title:"Shorts Sprint", body:"Pay 5 to gain +1 ATK this door.", accept:()=>{
+              if (credits < 5) return appendLogTop("Could not start Shorts Sprint.");
+              setCredits(c=>c-5); setAtkBoostAmount(a=>Math.max(a,1)); setAtkBoostRounds(r=>r+99);
+              appendLogTop("Event: Shorts Sprint (+1 ATK this door).");
+            }},
+          { title:"Community Clean-Up", body:"Pay 4 to remove one negative temporary effect.", accept:()=>{
+              if (credits < 4) return appendLogTop("Could not run Clean-Up.");
+              setCredits(c=>c-4); setDefDoorDelta(d=>Math.max(0,d));
+              appendLogTop("Event: Community Clean-Up (removed negative effect).");
+            }},
+          { title:"Networking Meetup", body:"Pay 5 to gain +1 Sleep scroll.", accept:()=>{
+              if (credits < 5) return appendLogTop("Could not attend Networking Meetup.");
+              setCredits(c=>c-5); setInv(i=>({...i, sleep:i.sleep+1}));
+              appendLogTop("Event: Networking Meetup (+1 Sleep).");
+            }},
+          { title:"Late-Night Grind", body:"Free: +2 ATK this door, but −2 HP now.", accept:()=>{
+              setHp(h=>clamp(h-2,0,maxHp)); setAtkBoostAmount(a=>Math.max(a,2)); setAtkBoostRounds(r=>r+99);
+              appendLogTop("Event: Late-Night Grind (+2 ATK this door; -2 HP now).");
+            }},
+          { title:"Thumbnail Masterclass", body:"Pay 6 to gain +1 Promo scroll.", accept:()=>{
+              if (credits < 6) return appendLogTop("Could not buy Masterclass.");
+              setCredits(c=>c-6); setInv(i=>({...i, fireball:i.fireball+1}));
+              appendLogTop("Event: Thumbnail Masterclass (+1 Promo).");
+            }},
+          { title:"QA Break Fix", body:"Free: Heal +2 now, but Shield scrolls cost +2 next shop.", accept:()=>{
+              setHp(h=>clamp(h+2,0,maxHp)); setShopCostMods(m=>({...m, shieldDelta: (m.shieldDelta||0) + 2 }));
+              appendLogTop("Event: QA Break Fix (+2 HP; shields cost +2 next shop).");
+            }},
+        ];
+        const pick = options[Math.floor(Math.random() * options.length)];
+        return {
+          title: pick.title,
+          body: pick.body,
+          onAccept: ()=>{ pick.accept(); setEventModal(null); },
+          onPass: ()=>{ appendLogTop(`Passed on event: ${pick.title}.`); setEventModal(null); }
+        };
+      }
+
+      // ---------- Shop helpers ----------
+      function allAtkItems() {
+        return [...SHOP_BASE.gearAtk, ...SHOP_BASE.gearAtkWealth];
+      }
+      function allDefItems() {
+        return [...SHOP_BASE.gearDef, ...SHOP_BASE.gearDefWealth];
+      }
+      function allHPItems() {
+        return [...SHOP_BASE.gearHP, ...SHOP_BASE.gearHPWealth];
+      }
+      const isWealthLocked = (item) => (item.min && credits < item.min);
+
+      const costWithMods = (consumable) => {
+        if (consumable.id === "fireball") return Math.max(0, consumable.cost + (shopCostMods.promoDelta||0));
+        if (consumable.id === "shield") return Math.max(0, consumable.cost + (shopCostMods.shieldDelta||0));
+        return consumable.cost;
+      };
+
+      const buyItem = (item) => {
+        const cost = item.cost;
+        if (owned[item.id]) return;
+        if (item.min && credits < item.min) return; // wealth lock
+        if (credits < cost) return;
+        setCredits(c => c - cost);
+        setOwned(o => ({ ...o, [item.id]: true }));
+        appendLogTop(`Bought ${item.label} (${cost}).`);
+      };
+
+      const buyConsumable = (c) => {
+        const cost = costWithMods(c);
+        if (credits < cost) return;
+        setCredits(x => x - cost);
+        setInv(inv => ({ ...inv, [c.id]: inv[c.id] + 1 }));
+        appendLogTop(`Bought ${c.label} (${cost}).`);
+      };
+
+      const drinkPotionInShop = () => {
+        if (inv.potion <= 0) return;
+        setInv(i => ({ ...i, potion: i.potion - 1 }));
+        setHp(h => clamp(h + 3, 0, maxHp));
+        appendLogTop("You drink an Energy Drink in the shop (+3 HP).");
+      };
+
+      const investAll = () => {
+        if (credits <= 0) return;
+        setInvested(v => v + credits);
+        appendLogTop(`Invested ${credits} credits (pays next level +25%).`);
+        setCredits(0);
+      };
+
+      const borrowFive = () => {
+        if (BOSS_LEVELS.has(level)) { appendLogTop("Borrowing disabled before a Boss."); return; }
+        setCredits(c => c + 5);
+        setBorrowed(b => b + 5);
+        appendLogTop("Borrowed 5 credits — 10 due after next clear.");
+      };
+
+      // ---------- Doors ----------
+      const openDoor = (difficulty) => {
+        setTurn(1);
+        setSleeping(false);
+        setTookDamageThisDoor(false);
+        setDefDoorDelta(0);
+        setStatus("fighting");
+        if (BOSS_LEVELS.has(level)) {
+          const b = computeBossStats(level);
+          setEnemy(b); setEnemyHP(b.hp);
+          appendLogTop(`Level ${level}: Final Boss — ${b.name} (HP ${b.hp}).`);
+        } else {
+          const d = computeDoorStats(level, difficulty);
+          setEnemy(d); setEnemyHP(d.hp);
+          appendLogTop(`Level ${level}: ${d.name} (${d.difficulty}) — HP ${d.hp}, ATK ${d.atk}.`);
+        }
+      };
+
+      // ---------- Combat ----------
+      const enemySwing = (baseAtk, critPct) => {
+        const crit = Math.random() * 100 < critPct;
+        let dmg = Math.max(0, baseAtk - totalDEF);
+        if (crit) dmg += 2;
+        return dmg;
+      };
+
+      const doRound = ({ useShield=false, useSleep=false, useFireball=false, drinkPotion=false } = {}) => {
+        if (!enemy) return;
+        const lines = [];
+        // Your consumable + attack
+        let shieldActive = false;
+        if (drinkPotion && inv.potion > 0) {
+          setInv(i => ({ ...i, potion: i.potion - 1 }));
+          setHp(h => clamp(h + 3, 0, maxHp));
+          lines.push("You drink an Energy Drink (+3 HP).");
+        }
+        if (useSleep && inv.sleep > 0) {
+          setInv(i => ({ ...i, sleep: i.sleep - 1 }));
+          setSleeping(true);
+          lines.push("You use Networking Collab — the obstacle falls asleep.");
+        }
+        if (useShield && inv.shield > 0) {
+          setInv(i => ({ ...i, shield: i.shield - 1 }));
+          shieldActive = true;
+          lines.push("You use Viral Clip — the next incoming hit is negated.");
+        }
+        let extra = 0;
+        if (useFireball && inv.fireball > 0) {
+          setInv(i => ({ ...i, fireball: i.fireball - 1 }));
+          extra = 5;
+          lines.push("Paid Promotion burns for +5 damage!");
+        }
+
+        // Your attack
+        const dealt = 1 + atkBonus + (atkBoostRounds>0 ? atkBoostAmount : 0) + extra;
+        let newHP = Math.max(0, enemyHP - dealt);
+        setEnemyHP(newHP);
+        lines.push(`You deal ${dealt} damage. Enemy HP → ${newHP}.`);
+
+        // Enemy turn
+        let taken = 0;
+        if (newHP > 0) {
+          if (enemy.boss) {
+            const below30 = newHP <= Math.ceil(enemy.hp * 0.3);
+            const swings = below30 ? 2 : 1;
+            for (let i=0; i<swings; i++) {
+              if (sleeping) {
+                lines.push("Boss is asleep and skips its attack.");
+                const wakes = Math.random() < 0.5;
+                setSleeping(!wakes);
+                lines.push(wakes ? "Boss wakes up." : "Boss stays asleep.");
+                break;
+              }
+              if (shieldActive) { lines.push("Your Viral Clip negates the attack!"); shieldActive=false; continue; }
+              taken += enemySwing(enemy.atk, enemy.crit);
+            }
+          } else {
+            if (sleeping) {
+              lines.push("Enemy is asleep and skips its attack.");
+              const wakes = Math.random() < 0.5;
+              setSleeping(!wakes);
+              lines.push(wakes ? "Enemy wakes up." : "Enemy stays asleep.");
+            } else {
+              if (shieldActive) { lines.push("Your Viral Clip negates the attack!"); shieldActive=false; }
+              else { taken = enemySwing(enemy.atk, enemy.crit); }
+            }
+          }
+        }
+        if (taken > 0) {
+          setTookDamageThisDoor(true);
+          setHp(h => clamp(h - taken, 0, maxHp));
+          lines.push(`You take ${taken} damage.`);
+        }
+        setTurn(t => t + 1);
+        if (atkBoostRounds > 0) setAtkBoostRounds(r => Math.max(0, r-1));
+        appendLogTop(lines.join(" "));
+
+        // Outcome check
+        setTimeout(() => {
+          const died = (hp - taken) <= 0;
+          const win = newHP <= 0;
+          if (died) {
+            setStatus("result");
+          } else if (win) {
+            const reward = enemy.reward;
+            setCredits(c => c + reward);
+            setLast3Rewards(arr => {
+              const nxt = [...arr, reward]; while (nxt.length > 3) nxt.shift(); return nxt;
+            });
+            const addScore = enemy.boss
+              ? scoreForBoss(level, tookDamageThisDoor || taken>0)
+              : scoreForDoor(level, enemy.difficulty, tookDamageThisDoor || taken>0);
+            setScore(s => s + addScore);
+            if (borrowed > 0) {
+              const due = borrowed * 2;
+              setCredits(c => c - due);
+              appendLogTop(`Debt repaid: -${due} credits.`);
+              setBorrowed(0);
+            }
+            // mark progression
+            setCompletedDoors(n => n + 1);
+            if (enemy.boss && level >= 6) setFirstBossCleared(true);
+
+            if (level === 30 && enemy.boss) setStatus("finalwin"); else setStatus("congrats");
+          }
+        }, 0);
+      };
+
+      function scoreForDoor(level, difficulty, tookDamage) {
+        const base = { Easy: 100, Medium: 200, Hard: 350 }[difficulty] || 0;
+        const depth = level * 10;
+        const clean = tookDamage ? 0 : 50;
+        return base + depth + clean;
+      }
+      function scoreForBoss(level, tookDamage) {
+        const base = 600;
+        const depth = level * 20;
+        const clean = tookDamage ? 0 : 100;
+        return base + depth + clean;
+      }
+
+      const continueAfterCongrats = () => {
+        if (level >= MAX_LEVEL) { setStatus("finalwin"); return; }
+        setLevel(l => l + 1);
+        setEnemy(null); setEnemyHP(0); setSleeping(false);
+        setTurn(1); setStatus("shopping");
+      };
+
+      const restart = () => {
+        setLevel(1); setHp(10); setMaxHp(10); setCredits(20); setOwned({});
+        setInv({ potion: 0, shield: 0, fireball: 0, sleep: 0 });
+        setStatus("shopping"); setEnemy(null); setEnemyHP(0);
+        setSleeping(false); setTurn(1); setScore(0); setTookDamageThisDoor(false);
+        setInvested(0); setBorrowed(0); setLast3Rewards([]);
+        setEventsSeen(0); setEventModal(null); setBillModal(null); setCompletedDoors(0); setFirstBossCleared(false);
+        setAtkBoostRounds(0); setAtkBoostAmount(0); setDefDoorDelta(0); setNextBudgetAdjPct(0); setShopCostMods({});
+        setLog([]);
+      };
+
+      const Block = ({title, children, right}) => (
+        <section className="card">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="font-semibold">{title}</h3>
+            {right}
+          </div>
+          {children}
+        </section>
+      );
+
+      // ----------- UI -----------
+      return (
+        <div className="max-w-6xl mx-auto p-6 space-y-6">
+          <header className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-md border border-yellow-500 bg-black grid place-items-center">🎮</div>
+              <div>
+                <h1 className="text-2xl md:text-3xl font-extrabold">
+                  <span className="text-yellow-400">Streamer Journey</span> <span className="text-slate-300">— ReachConf Edition</span>
+                </h1>
+                <div className="text-xs text-slate-400">v4.5.0 • Bills popup • Events start after 1 clear • Locked gear preview • HP gear unlock after 1st Boss</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-sm text-slate-300">Score: <b>{score}</b></div>
+              <div className="text-sm text-slate-300">Credits: <b>{credits}</b></div>
+            </div>
+          </header>
+
+          <div className="grid md:grid-cols-3 gap-6">
+            <div className="space-y-4">
+              <Block title="Player">
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <div className="p-3 rounded-xl bg-slate-800">HP: <b>{hp}/{maxHp}</b></div>
+                  <div className="p-3 rounded-xl bg-slate-800">ATK: <b>{totalATK}</b></div>
+                  <div className="p-3 rounded-xl bg-slate-800">DEF: <b>{totalDEF}</b></div>
+                  <div className="p-3 rounded-xl bg-slate-800">Level: <b>{level}</b></div>
+                </div>
+                <div className="mt-2">
+                  <div className="text-xs text-slate-400 mb-1">Equipped</div>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(owned).map(([k,v]) => v && (
+                      <span key={k} className="pill">{k}</span>
+                    ))}
+                    {(totalATK>1 || totalDEF>0 || maxHp>10) && (
+                      <span className="pill" style={{backgroundColor: 'rgb(161 98 7)', borderColor: 'rgb(234 179 8)'}}>
+                        +ATK {totalATK-1} / +DEF {totalDEF} / +MaxHP {maxHp-10}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </Block>
+
+              {status === "shopping" && (
+                <Block title="Shop" right={<span className="text-xs text-slate-400">Invested: {invested} • Debt due next: {borrowed*2}</span>}>
+                  <div className="space-y-3">
+                    <div>
+                      <div className="text-sm mb-1 font-medium">Attack Gear (unique)</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {allAtkItems().map(g => {
+                          const locked = g.min && credits < g.min;
+                          const disabled = !!owned[g.id] || credits < g.cost || locked;
+                          return (
+                            <button key={g.id} onClick={()=>buyItem(g)} disabled={disabled} className={`btn ${disabled? 'bg-slate-800 border-slate-700' : 'bg-slate-800 hover:bg-slate-700 border-slate-700'} text-left ${locked? 'locked':''}`}>
+                              <div className="font-semibold">{g.label}</div>
+                              <div className="text-xs">Cost {g.cost} • +{g.atk} ATK {locked && <span className="lockBadge ml-1">Unlocks @ {g.min}</span>}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-sm mb-1 font-medium">Defense (unique)</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {allDefItems().map(s => {
+                          const locked = s.min && credits < s.min;
+                          const disabled = !!owned[s.id] || credits < s.cost || locked;
+                          return (
+                            <button key={s.id} onClick={()=>buyItem(s)} disabled={disabled} className={`btn ${disabled? 'bg-slate-800 border-slate-700' : 'bg-slate-800 hover:bg-slate-700 border-slate-700'} text-left ${locked? 'locked':''}`}>
+                              <div className="font-semibold">{s.label}</div>
+                              <div className="text-xs">Cost {s.cost} • −{s.def} dmg {locked && <span className="lockBadge ml-1">Unlocks @ {s.min}</span>}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-sm mb-1 font-medium">Spiritual Health (unique)</div>
+                      {firstBossCleared ? (
+                        <div className="grid grid-cols-2 gap-2">
+                          {allHPItems().map(h => {
+                            const locked = h.min && credits < h.min;
+                            const disabled = !!owned[h.id] || credits < h.cost || locked;
+                            return (
+                              <button key={h.id} onClick={()=>buyItem(h)} disabled={disabled} className={`btn ${disabled? 'bg-slate-800 border-slate-700' : 'bg-slate-800 hover:bg-slate-700 border-slate-700'} text-left ${locked? 'locked':''}`}>
+                                <div className="font-semibold">{h.label}</div>
+                                <div className="text-xs">Cost {h.cost} • +{h.hp} Max HP {locked && <span className="lockBadge ml-1">Unlocks @ {h.min}</span>}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-slate-900 border border-slate-700 text-sm text-slate-400">
+                          Spiritual Health gear unlocks after you defeat the <b>first boss (Level 6)</b>.
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="text-sm mb-1 font-medium">Consumables</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {SHOP_BASE.consumables.map(c => (
+                          <button key={c.id} onClick={()=>buyConsumable(c)} disabled={credits < (c.id==='fireball'? Math.max(0, c.cost + (shopCostMods.promoDelta||0)) : (c.id==='shield'? Math.max(0, c.cost + (shopCostMods.shieldDelta||0)) : c.cost))} className="btn bg-slate-800 hover:bg-slate-700 border-slate-700 text-left">
+                            <div className="font-semibold">{c.label}</div>
+                            <div className="text-xs">Cost {(c.id==='fireball'? Math.max(0, c.cost + (shopCostMods.promoDelta||0)) : (c.id==='shield'? Math.max(0, c.cost + (shopCostMods.shieldDelta||0)) : c.cost))} • {c.desc} • Have {inv[c.id]}</div>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="mt-2 flex gap-2">
+                        <button onClick={drinkPotionInShop} className={`btn ${inv.potion>0 ? 'bg-yellow-600 hover:bg-yellow-500 border-yellow-500' : 'bg-slate-700 border-slate-700 cursor-not-allowed'}`} disabled={inv.potion===0}>Drink Energy (+3 HP)</button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2">
+                      <button onClick={investAll} className="btn bg-emerald-600 hover:bg-emerald-500 border-emerald-600">Invest All</button>
+                      <button onClick={borrowFive} className="btn bg-amber-600/90 hover:bg-amber-500 border-amber-600">Borrow 5</button>
+                    </div>
+                  </div>
+                </Block>
+              )}
+
+              <Block title="Run Controls">
+                <button onClick={restart} className="btn w-full bg-slate-800 hover:bg-slate-700 border-slate-700">Restart Run</button>
+              </Block>
+            </div>
+
+            <div className="md:col-span-2 space-y-4">
+              <Block title={`Level ${level}${BOSS_LEVELS.has(level) ? " — Boss Check" : ""}`} right={<div className="text-xs text-slate-400">Turn {turn}</div>}>
+                {status === "shopping" && (
+                  <div className="mt-3 space-y-2">
+                    {BOSS_LEVELS.has(level) ? (
+                      <div className="space-y-2">
+                        <p className="text-slate-300 text-sm">Boss ahead! Prepare, then face <b>{computeBossStats(level).name}</b>.</p>
+                        <button onClick={()=>openDoor("Hard")} className="btn bg-rose-700 hover:bg-rose-600 border-rose-600">Fight Boss</button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-slate-300 text-sm">Choose a door:</p>
+                        <div className="grid md:grid-cols-3 grid-cols-1 gap-2">
+                          {["Easy","Medium","Hard"].map((d) => {
+                            const stats = computeDoorStats(level, d);
+                            return (
+                              <button key={d} onClick={() => openDoor(d)} className="px-3 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left">
+                                <div className="text-xs uppercase tracking-wide text-slate-400">{d}</div>
+                                <div className="font-semibold">{stats.name}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {status === "fighting" && enemy && (
+                  <div className="mt-3 space-y-3">
+                    <div className="grid grid-cols-2 gap-3 text-sm">
+                      <div className="p-3 rounded-xl bg-slate-800">
+                        <div className="text-xs text-slate-400">Enemy</div>
+                        <div className="font-semibold">{enemy.name}{enemy.boss ? " (Boss)" : ""}</div>
+                        <div>HP: {enemyHP}</div>
+                        <div>ATK: {enemy.atk} • Crit {enemy.crit}%</div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-800">
+                        <div className="text-xs text-slate-400">You</div>
+                        <div>HP: {hp}/{maxHp}</div>
+                        <div>ATK {totalATK} • DEF {totalDEF}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button onClick={()=>doRound()} className="btn bg-emerald-600 hover:bg-emerald-500 border-emerald-600">Attack</button>
+                      <button onClick={()=>doRound({ drinkPotion:true })} disabled={inv.potion===0} className={`btn ${inv.potion? 'bg-yellow-600 hover:bg-yellow-500 border-yellow-500': 'bg-slate-700 border-slate-700 cursor-not-allowed'}`}>Drink (+3 HP) + Attack</button>
+                      <button onClick={()=>doRound({ useShield:true })} disabled={inv.shield===0} className={`btn ${inv.shield? 'bg-indigo-700 hover:bg-indigo-600 border-indigo-600': 'bg-slate-700 border-slate-700 cursor-not-allowed'}`}>Viral Clip + Attack</button>
+                      <button onClick={()=>doRound({ useFireball:true })} disabled={inv.fireball===0} className={`btn ${inv.fireball? 'bg-orange-700 hover:bg-orange-600 border-orange-600': 'bg-slate-700 border-slate-700 cursor-not-allowed'}`}>Paid Promotion + Attack</button>
+                      <button onClick={()=>doRound({ useSleep:true })} disabled={inv.sleep===0} className={`btn ${inv.sleep? 'bg-fuchsia-700 hover:bg-fuchsia-600 border-fuchsia-600': 'bg-slate-700 border-slate-700 cursor-not-allowed'}`}>Collab (Sleep) + Attack</button>
+                    </div>
+                  </div>
+                )}
+
+                {status === "congrats" && enemy && (
+                  <div className="mt-4 space-y-3">
+                    <h4 className="text-lg font-semibold text-yellow-400">Level {level} Complete!</h4>
+                    <p className="text-slate-300 text-sm">Rewards:</p>
+                    <ul className="list-disc list-inside text-sm text-slate-200">
+                      <li>Credits: +{enemy.reward}</li>
+                      <li>Score gained: +{enemy.boss ? scoreForBoss(level, tookDamageThisDoor) : scoreForDoor(level, enemy.difficulty, tookDamageThisDoor)}</li>
+                      {borrowed>0 && <li>Debt repaid next: {borrowed*2}</li>}
+                    </ul>
+                    <div className="flex gap-2">
+                      <button onClick={continueAfterCongrats} className="btn bg-emerald-600 hover:bg-emerald-500 border-emerald-600">Continue</button>
+                    </div>
+                  </div>
+                )}
+
+                {status === "finalwin" && (
+                  <div className="mt-4 space-y-3">
+                    <h4 className="text-xl font-bold text-emerald-400">🎉 You beat the Final Boss! 🎉</h4>
+                    <p className="text-slate-300 text-sm">Amazing work. You finished all 30 levels.</p>
+                    <p className="text-slate-200 text-sm">Final wealth bonus: +{credits*3} score (3 × your credits).</p>
+                    <button onClick={()=>{ setScore(s=>s + credits*3); setStatus("result"); }} className="btn bg-yellow-600 hover:bg-yellow-500 border-yellow-500">Tally Final Score</button>
+                  </div>
+                )}
+
+                {status === "result" && (
+                  <div className="mt-4 space-y-3">
+                    <h4 className="text-lg font-semibold">{hp > 0 ? "Run Complete" : "You burned out…"}</h4>
+                    <p className="text-slate-300 text-sm">Final Score: <b>{score}</b></p>
+                    <p className="text-slate-400 text-sm">Try another run and see if you can finish with even more credits.</p>
+                    <button onClick={restart} className="btn bg-slate-800 hover:bg-slate-700 border-slate-700">Play Again</button>
+                  </div>
+                )}
+              </Block>
+
+              <Block title="Action Log">
+                <div ref={logRef} className="h-72 overflow-auto space-y-2 text-sm pr-2">
+                  {log.length === 0 ? (
+                    <div className="text-slate-400 text-sm">Your latest actions will appear at the top.</div>
+                  ) : (
+                    log.map((l, i) => (
+                      <div key={i} className="p-2 rounded-xl bg-slate-800/70 border border-slate-700">{l}</div>
+                    ))
+                  )}
+                </div>
+              </Block>
+            </div>
+          </div>
+
+          {/* Bill Modal */}
+          {billModal && (
+            <div className="backdrop">
+              <div className="card max-w-md w-full">
+                <h3 className="text-lg font-bold text-yellow-400 mb-2">Bills Due</h3>
+                <p className="text-sm mb-2 text-slate-300">A budget checkpoint has arrived.</p>
+                <ul className="text-sm text-slate-200 mb-3 list-disc list-inside">
+                  <li>Amount due: <b>{billModal.due}</b></li>
+                  <li>Available (excluding debt): <b>{billModal.available}</b></li>
+                </ul>
+                {billModal.cannotPay && (
+                  <div className="text-sm text-rose-300 mb-3">You cannot pay these bills right now. {billModal.reason || ""}</div>
+                )}
+                <div className="flex gap-2">
+                  {!billModal.cannotPay ? (
+                    <button
+                      className="btn bg-emerald-600 hover:bg-emerald-500 border-emerald-600"
+                      onClick={()=>{
+                        setCredits(c => c - billModal.due);
+                        setScore(s => s + 25);
+                        appendLogTop(`Paid bills: -${billModal.due} credits.`);
+                        setBillModal(null);
+                      }}
+                    >Pay Bills</button>
+                  ) : (
+                    <button
+                      className="btn bg-rose-700 hover:bg-rose-600 border-rose-700"
+                      onClick={()=>{
+                        appendLogTop("Missed bills. Run ends.");
+                        setBillModal(null);
+                        setStatus("result");
+                      }}
+                    >End Run</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Random Event Modal */}
+          {eventModal && (
+            <div className="backdrop">
+              <div className="card max-w-lg w-full">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-lg font-bold text-yellow-400">{eventModal.title}</h3>
+                  <button onClick={()=>setEventModal(null)} className="btn bg-slate-800 hover:bg-slate-700 border-slate-700">×</button>
+                </div>
+                <p className="text-sm mb-3">{eventModal.body}</p>
+                <div className="flex gap-2">
+                  <button onClick={eventModal.onAccept} className="btn bg-emerald-600 hover:bg-emerald-500 border-emerald-600">Accept</button>
+                  <button onClick={eventModal.onPass} className="btn bg-slate-800 hover:bg-slate-700 border-slate-700">Pass</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <footer className="text-xs text-slate-400 pt-4">
+            ReachConf Edition • v4.5.0
+          </footer>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+  </script>
+</body>
+</html>
